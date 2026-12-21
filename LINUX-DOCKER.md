@@ -71,13 +71,20 @@ wait_healthy() {
 
 start_chrome() {
   local container="${P}-chrome-$1"
+  local vnc_port=$(( ${NOVNC_PORT_BASE:-6080} + $1 - 1 ))
+  local -a vnc_env=(-e "VNC_RESOLUTION=${VNC_RESOLUTION:-1440x900x24}")
+  if [[ -n ${VNC_PASSWORD:-} ]]; then
+    vnc_env+=(-e "VNC_PASSWORD=${VNC_PASSWORD}")
+  fi
   docker create --pull=never --platform linux/amd64 \
     --name "$container" --restart unless-stopped --init \
     --network "${P}-chrome-egress" --read-only \
+    -p "127.0.0.1:${vnc_port}:6080" \
     --security-opt no-new-privileges --cap-drop ALL \
-    --cpus "${CHROME_CPUS:-1.5}" --memory "${CHROME_MEMORY:-1536m}" \
-    --shm-size "${CHROME_SHM:-512m}" --pids-limit 512 \
+    --cpus "${CHROME_CPUS:-1.5}" --memory "${CHROME_MEMORY:-2048m}" \
+    --shm-size "${CHROME_SHM:-1g}" --pids-limit 1024 \
     --tmpfs "/tmp:size=${CHROME_TMP_SIZE:-512m},mode=1777" \
+    "${vnc_env[@]}" \
     hercules-chrome:local-amd64 &&
   docker network connect --alias chrome "${P}-browser-workers" "$container" &&
   docker start "$container" &&
@@ -137,7 +144,7 @@ docker exec "${P}-app" hercules ui --print
 docker exec -i "${P}-app" python - 1 < smoke.py
 ```
 
-在 Linux 主机的浏览器打开一次性链接。若从另外一台机器访问，建立 SSH 转发 `ssh -N -L 127.0.0.1:7373:127.0.0.1:7373 user@linux-host`，再在客户端浏览器打开。若自定义了 `UI_PORT`，同时调整转发目标端口；若直接访问宿主机上的自定义端口，替换登录链接中的端口，保留路径和查询参数。
+在 Linux 主机的浏览器打开一次性链接；需要交互式登录流程录制或实时观察浏览器画面时，同时打开对应 Chrome 副本的 noVNC 桌面（第 1 个副本默认 `http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale`，第 2 个副本为 `6081`，以此类推）。若从另外一台机器访问，建立 SSH 转发 `ssh -N -L 127.0.0.1:7373:127.0.0.1:7373 -L 127.0.0.1:6080:127.0.0.1:6080 user@linux-host`，再在客户端浏览器打开。若自定义了 `UI_PORT`，同时调整转发目标端口；若直接访问宿主机上的自定义端口，替换登录链接中的端口，保留路径和查询参数。
 
 持久化验收适合在专用新部署上运行。以下操作会重建应用容器，但保留命名卷；先等在跑的任务结束。
 
@@ -151,7 +158,7 @@ docker exec -i "${P}-app" python - verify < daemon_smoke.py
 
 ## 5. 扩容和缩容
 
-每个 Chrome 容器同一时间服务一个会话。所有副本须在 `browser-workers` 网络上使用同一个 `chrome` 别名，不需要为每个副本开端口。新增第二个副本：
+每个 Chrome 容器同一时间服务一个会话。所有副本须在 `browser-workers` 网络上使用同一个 `chrome` 别名，不需要为每个副本开放 CDP 端口（noVNC 端口会按 `6080 + 副本号 - 1` 自动递增映射到 `127.0.0.1`）。新增第二个副本：
 
 ```bash
 start_chrome 2
@@ -177,7 +184,7 @@ docker rm "${P}-chrome-2" &&
 docker exec -i "${P}-app" python - 1 < smoke.py
 ```
 
-每副本的默认上限为 1.5 CPU、1536 MiB 内存、512 MiB 共享内存和 512 MiB `/tmp`。可在创建前设置 `CHROME_CPUS`、`CHROME_MEMORY`、`CHROME_SHM` 和 `CHROME_TMP_SIZE`，并用 `docker stats --no-stream` 查看实际资源使用。按副本数给宿主机和应用预留内存。
+每副本的默认上限为 1.5 CPU、2048 MiB 内存、1 GiB 共享内存和 512 MiB `/tmp`。可在创建前设置 `CHROME_CPUS`、`CHROME_MEMORY`、`CHROME_SHM`、`CHROME_TMP_SIZE`、`VNC_RESOLUTION` 和 `VNC_PASSWORD`，并用 `docker stats --no-stream` 查看实际资源使用。按副本数给宿主机和应用预留内存。
 
 ## 6. 停机与保留数据
 
@@ -188,4 +195,4 @@ docker stop "${P}-app" "${P}-broker" "${P}-chrome-1"
 docker rm "${P}-app" "${P}-broker" "${P}-chrome-1"
 ```
 
-网络和两个命名卷均保留；重新部署时跳过已完成的第 2 节。不要删除 `${P}-project` 或 `${P}-home`，除非已备份且确定不再需要其中的数据。拆分版只运行远程 Chromium 用例，不含内置 Nuclei 或依赖本地 Chromium 的录制功能。
+网络和两个命名卷均保留；重新部署时跳过已完成的第 2 节。不要删除 `${P}-project` 或 `${P}-home`，除非已备份且确定不再需要其中的数据。拆分版运行基于内网 `browser-broker`（CDP）的 Chromium 执行器（已内置有头 Chromium + noVNC 虚拟桌面，支持自动化执行与交互式登录流程录制），不含内置 Nuclei 扫描器。
